@@ -925,7 +925,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(singleRow ? lastFocused : lastFocused % COLUMNS);
                 return true;
             }
-            int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : firstTopButton().getId();
+            // Local build: top_bar_apps sit left of Inputs, so the bar's left end is its first visible button.
+            int firstButton = leftmostTopButton().getId();
             int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
             int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
@@ -2597,6 +2598,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /** The first top-bar button after Inputs that is shown, in bar order (top_bar_apps, the network pill, ...); Settings is always there. */
+    /** The first visible button in bar order (the Hebrew bar runs the other way: its last). */
+    private View leftmostTopButton() {
+        ViewGroup bar = findViewById(R.id.topButtons);
+        boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
+        int n = bar.getChildCount();
+        for (int k = 0; k < n; k++) {
+            View button = bar.getChildAt(rtl ? n - 1 - k : k);
+            if (button.getVisibility() == View.VISIBLE) return button;
+        }
+        return findViewById(R.id.btnSettings);
+    }
+
     private View firstTopButton() {
         ViewGroup bar = findViewById(R.id.topButtons);
         // The Hebrew layout (layout-iw) lists the bar mirrored, Settings first and Inputs last, so bar order
@@ -2652,8 +2665,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             String inputId = LaunchActions.inputId(launchActions.get(pkg));
             if (inputId != null) button.setOnClickListener(v -> openInput(inputId));
             else button.setOnClickListener(v -> open(new Intent(target)));
-            // After the network pill and the VPN pill; the Hebrew bar runs the other way, so before both there.
-            bar.addView(button, bar.indexOfChild(getResources().getBoolean(R.bool.rtl_menu_bar) ? btnVpn : btnWifi));
+            // Local build: left of the Inputs pill (after the apps already added); the Hebrew bar keeps its place.
+            bar.addView(button, getResources().getBoolean(R.bool.rtl_menu_bar)
+                    ? bar.indexOfChild(btnVpn) : bar.indexOfChild(btnInputs));
             topAppButtons.add(button);
         }
     }

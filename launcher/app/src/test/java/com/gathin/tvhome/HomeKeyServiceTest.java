@@ -99,4 +99,21 @@ public class HomeKeyServiceTest {
         assertFalse(HomeKeyService.redirectAgain(false, true, 2));
         assertFalse(HomeKeyService.redirectAgain(false, false, 0));
     }
+
+    @Test public void threeHomePressesWithinTheWindowStandDown() {
+        assertTrue(HomeKeyService.isTripleTap(new long[] {10_000, 10_400, 11_200}, 3, 11_200));
+        assertTrue(HomeKeyService.isTripleTap(new long[] {10_000, 11_700, 13_400}, 3, 13_400));
+    }
+
+    @Test public void twoPressesOrSlowPressesDoNot() {
+        assertFalse(HomeKeyService.isTripleTap(new long[] {10_000, 10_400, 0}, 2, 10_400));
+        assertFalse(HomeKeyService.isTripleTap(new long[] {10_000, 14_000, 16_500}, 3, 16_500));
+    }
+
+    @Test public void fireOsSettingsIsNeverRedirected() {
+        assertTrue(HomeKeyService.isSettingsWindow("com.amazon.tv.launcher.ui.MainSettingsActivity"));
+        assertTrue(HomeKeyService.isSettingsWindow("com.amazon.tv.launcher.ui.SettingsActivity"));
+        assertFalse(HomeKeyService.isSettingsWindow("com.amazon.tv.launcher.ui.HomeActivity_vNext"));
+        assertFalse(HomeKeyService.isSettingsWindow(null));
+    }
 }

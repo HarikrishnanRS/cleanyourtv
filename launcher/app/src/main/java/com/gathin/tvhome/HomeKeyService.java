@@ -149,6 +149,7 @@ public class HomeKeyService extends AccessibilityService {
         RemoteKeys.release(this);
         stopWaitingForUnlock();
         if (screenOnReceiver != null) unregisterReceiver(screenOnReceiver);
+        handler.removeCallbacks(delayedRedirect);
         if (standbyExit != null) {
             try {
                 unregisterReceiver(standbyExit);
@@ -216,6 +217,8 @@ public class HomeKeyService extends AccessibilityService {
             for (String category : STOCK_HOME_CATEGORIES) {
                 Intent home = new Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(config.stockHomeRedirect);
                 for (ResolveInfo ri : getPackageManager().queryIntentActivities(home, PackageManager.MATCH_DISABLED_COMPONENTS)) {
+                    // Settings whitelist: Fire OS keeps its Settings (MainSettingsActivity) in the launcher package.
+                    if (isSettingsWindow(ri.activityInfo.name)) continue;
                     stockHome.add(ri.activityInfo.name);
                 }
             }
@@ -360,13 +363,91 @@ public class HomeKeyService extends AccessibilityService {
         }
         // stock_home_redirect: the firmware turned the stock launcher back on and its home screen came up.
         CharSequence cls = event.getClassName();
-        if (!stockHome.isEmpty() && cls != null && stockHome.contains(cls.toString())) {
-            redirectFromStockHome();
-        } else if (!isOwnHome(event.getPackageName(), cls) && !isStockHomePanel(event.getPackageName(), cls)) {
-            // Any other window (an app, a panel, the quick panel): the person moved on, so no second look.
+        // Settings whitelist: Fire OS Settings (MainSettingsActivity) lives in the stock launcher's package.
+        // It is never redirected, and it counts as the person moving on, so no recheck pulls them out of it.
+        // Fire OS opens Settings through a trampoline (settings.v2 CTSDummySettingsHandler) that brings the stock
+        // home to the front for a moment before MainSettingsActivity starts, so a Settings window also holds off
+        // redirects for SETTINGS_HOLD_MS, and any pending one is dropped.
+        if (cls != null && isSettingsWindow(cls.toString())) {
+            stockHomeInFront = false;
             otherWindowSinceRedirect = true;
+            settingsSeenAt = SystemClock.elapsedRealtime();
+            handler.removeCallbacks(delayedRedirect);
+            handler.removeCallbacks(recheckRedirect);
+            return;
+        }
+        if (!stockHome.isEmpty() && cls != null && stockHome.contains(cls.toString())) {
+            stockHomeInFront = true;
+            long now = SystemClock.elapsedRealtime();
+            if (countHomeTap(now)) return;
+            if (standingDown || now - settingsSeenAt < SETTINGS_HOLD_MS) return;
+            // Settle first: when the stock home is only a step on the way to another window (Settings), that
+            // window's event arrives in time and cancels this.
+            handler.removeCallbacks(delayedRedirect);
+            handler.postDelayed(delayedRedirect, STOCK_HOME_SETTLE_MS);
+        } else if (isOwnHome(event.getPackageName(), cls)) {
+            stockHomeInFront = false;
+            // The person opened this launcher again after the 3-tap failsafe: the redirect comes back.
+            if (standingDown && SystemClock.elapsedRealtime() - standDownAt > STAND_DOWN_GRACE_MS) {
+                standingDown = false;
+            }
+        } else if (!isStockHomePanel(event.getPackageName(), cls)) {
+            // Any other window (an app, a panel, the quick panel): the person moved on, so no second look.
+            stockHomeInFront = false;
+            otherWindowSinceRedirect = true;
+            handler.removeCallbacks(delayedRedirect);
         }
     }
+
+    /** How long a stock home window must stay in front before it is redirected. */
+    static final long STOCK_HOME_SETTLE_MS = 500L;
+    /** After a Settings window, the stock home coming up this soon is Settings' trampoline, not a Home press. */
+    static final long SETTINGS_HOLD_MS = 2000L;
+    private long settingsSeenAt = -SETTINGS_HOLD_MS;
+
+    /** Settings whitelist: a window of Fire OS Settings (MainSettingsActivity) or any other "Settings" activity. */
+    static boolean isSettingsWindow(String cls) {
+        return cls != null && (cls.endsWith("MainSettingsActivity") || cls.contains("Settings"));
+    }
+
+    /** 3-tap failsafe: three Home presses within this window stand the redirect down. A press is counted when the
+     *  stock home comes up: Fire OS keeps the Home key from accessibility services, its "homekey" and HOME_PRESSED
+     *  broadcasts need Amazon permissions, and a press over the stock home brings no window change. One round trip
+     *  (stock home, settle, this launcher) takes about 1.7 s on an AFTNE4E43F, so 1.5 s could never see three. */
+    static final long TRIPLE_TAP_WINDOW_MS = 6000L;
+    /** After standing down, this launcher's own window coming up this soon is the redirect already in flight. */
+    static final long STAND_DOWN_GRACE_MS = 1000L;
+    private final long[] homeTaps = new long[3];
+    private int homeTapCount;
+    /** The redirect is off until this launcher is opened again (from Amazon's app row) or the service rebinds. */
+    private boolean standingDown;
+    private long standDownAt;
+    /** The stock home screen is the window in front, so a Home press there brings no window change. */
+    private boolean stockHomeInFront;
+
+    /** One Home press (the stock home coming up, or a Home key over it). True when it was the third within
+     *  TRIPLE_TAP_WINDOW_MS: the redirect stands down and the stock Amazon home stays. */
+    private boolean countHomeTap(long now) {
+        homeTaps[homeTapCount % homeTaps.length] = now;
+        homeTapCount++;
+        if (!isTripleTap(homeTaps, homeTapCount, now)) return false;
+        homeTapCount = 0;
+        standingDown = true;
+        standDownAt = now;
+        handler.removeCallbacks(recheckRedirect);
+        handler.removeCallbacks(delayedRedirect);
+        Toast.makeText(this, "CleanYourTV paused: Amazon Home stays until you open CleanYourTV again",
+                Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    /** True when the last three taps in the ring (count taps recorded so far) all fall within the window. */
+    static boolean isTripleTap(long[] taps, int count, long now) {
+        if (count < taps.length) return false;
+        for (long tap : taps) if (now - tap > TRIPLE_TAP_WINDOW_MS) return false;
+        return true;
+    }
+
 
     /** A view or dialog of the stock launcher, not one of its activities: its home screen is still what is in front. */
     private boolean isStockHomePanel(CharSequence pkg, CharSequence cls) {
@@ -397,6 +478,7 @@ public class HomeKeyService extends AccessibilityService {
      *  and before this launcher's window is active, and then no window event comes for it (Sony XR-55X90K). */
     private void redirectFromStockHome() {
         if (running != this) return; // the Home key's delayed post, after onDestroy
+        if (standingDown) return; // 3-tap failsafe: the stock Amazon home stays
         otherWindowSinceRedirect = false;
         rechecksLeft = REDIRECT_RECHECKS;
         openHome();
@@ -405,6 +487,7 @@ public class HomeKeyService extends AccessibilityService {
     }
 
     private void recheckRedirect() {
+        if (standingDown) return;
         if (!redirectAgain(MainActivity.inFront, otherWindowSinceRedirect, rechecksLeft)) return;
         rechecksLeft--;
         openHome();
@@ -529,9 +612,12 @@ public class HomeKeyService extends AccessibilityService {
     private void redirectHomeKey(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()
                 && isShortPress(event.getDownTime(), event.getEventTime(), ViewConfiguration.getLongPressTimeout())) {
-            handler.postDelayed(this::redirectFromStockHome, HOME_KEY_DELAY_MS);
+            handler.removeCallbacks(delayedRedirect);
+            handler.postDelayed(delayedRedirect, HOME_KEY_DELAY_MS);
         }
     }
+
+    private final Runnable delayedRedirect = this::redirectFromStockHome;
 
     static boolean isShortPress(long downTime, long upTime, long longPressTimeout) {
         return upTime - downTime < longPressTimeout;
